@@ -3,7 +3,7 @@ version: '3.8'
 services:
   postgres:
     image: postgres:16
-    container_name: projeto_postgres
+    container_name: mastermind-postgres
     restart: unless-stopped
     environment:
       POSTGRES_USER: postgres
