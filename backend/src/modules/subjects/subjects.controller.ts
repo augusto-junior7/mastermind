@@ -30,18 +30,18 @@ export class SubjectsController {
   }
 
   @Get(':code/prerequisites')
-  findPrerequisites(@Param('code') code: string) {
-    return this.subjectsService.findPrerequisites(code)
+  getPrerequisites(@Param('code') code: string) {
+    return this.subjectsService.getPrerequisites(code)
   }
 
   @Get(':code/dependents')
-  findDependents(@Param('code') code: string) {
-    return this.subjectsService.findDependents(code)
+  getDependents(@Param('code') code: string) {
+    return this.subjectsService.getDependents(code)
   }
 
   @Get(':code/impact')
-  findImpact(@Param('code') code: string) {
-    return this.subjectsService.findImpact(code)
+  getImpact(@Param('code') code: string) {
+    return this.subjectsService.getImpact(code)
   }
 
   @Post()

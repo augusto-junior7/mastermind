@@ -117,7 +117,7 @@ export class SubjectsService {
     return subjects
   }
 
-  async findPrerequisites(code: string) {
+  async getPrerequisites(code: string) {
     const subject = await this.prisma.subject.findUnique({
       where: { code },
       select: {
@@ -167,7 +167,7 @@ export class SubjectsService {
     return subjects
   }
 
-  async findDependents(code: string) {
+  async getDependents(code: string) {
     const subject = await this.prisma.subject.findUnique({
       where: { code },
       select: {
@@ -215,7 +215,7 @@ export class SubjectsService {
     return subjects
   }
 
-  async findImpact(code: string) {
+  async getImpact(code: string) {
     const subject = await this.prisma.subject.findUnique({
       where: { code },
       select: { id: true },
