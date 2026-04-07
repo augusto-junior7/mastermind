@@ -1,0 +1,590 @@
+// ============================================================
+// UFSC MASTERMIND — schema.prisma
+// ============================================================
+// Convenções:
+//   - PKs: uuid()
+//   - FKs: campo <modelo>Id + relação nomeada quando ambígua
+//   - Datas: createdAt obrigatório, updatedAt opcional
+//   - Enums para campos com valores fixos (evita strings soltas)
+// ============================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// ENUMS
+// ============================================================
+
+enum Role {
+  ADMIN
+  STUDENT
+}
+
+enum EnrollmentStatus {
+  ACTIVE
+  SUSPENDED
+  GRADUATED
+  DISMISSED
+}
+
+// Situação de uma disciplina no histórico do aluno
+// Baseado na legenda do histórico da UFSC:
+// Ob=Obrigatória, Op=Optativa, Ex=Extracurso, Rv=Revalidada,
+// (I)=Incompleto, (R)=Dispensa EFC, (V)=Atividade Complementar,
+// (S)=Abandono com Aproveitamento, (FI)=Frequência Insuficiente
+enum TranscriptStatus {
+  APPROVED       // Nota >= 6.0 e FS
+  FAILED_GRADE // Nota < 6.0 e FS
+  FAILED_ATTENDANCE // FI — frequência insuficiente
+  SUSPENDED       // Trancamento de matrícula na disciplina
+  EXEMPTED     // (R) Dispensa EFC
+  REVALIDATED     // Rv — disciplina revalidada de outro curso/instituição
+  ACCREDITED    // (S) Abandono com Aproveitamento
+  INCOMPLETE     // (I)
+  COMPLEMENTARY_ACTIVITY // (V) Atividade Complementar
+}
+
+// Tipo da disciplina na matriz curricular
+enum SubjectType {
+  MANDATORY // Obrigatória
+  ELECTIVE // Optativa
+  EXTRACURRICULAR // Extracurricular
+  COMPLEMENTARY_ACTIVITY // Atividade Complementar
+  INTERNSHIP // Estágio
+  THESIS // TCC, dissertação, tese, etc.
+}
+
+// Lógica de um grupo de pré-requisitos
+// Ex: "precisa de A E B" → grupo AND com A e B
+//     "precisa de A OU B" → grupo OR com A e B
+enum PrerequisiteGroupType {
+  AND
+  OR
+}
+
+// ============================================================
+// 1. USUÁRIO E VÍNCULO ACADÊMICO
+// ============================================================
+
+model User {
+  id       String @id @default(uuid())
+  name     String
+  email    String @unique
+  password String // hash bcrypt
+  role     Role     @default(STUDENT)
+
+  enrollments Enrollment[]
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("users")
+}
+
+// Um aluno pode ter mais de um vínculo (ex: dois cursos simultâneos,
+// ou reingressou após desligamento). Cada vínculo tem sua matrícula.
+model Enrollment {
+  id                 String           @id @default(uuid())
+  registrationNumber String           @unique
+  campus             String
+  entrySemester      String           @map("entry_semester") // ex: "2025/1"
+  status             EnrollmentStatus @default(ACTIVE)
+
+  userId String @map("user_id")
+  user   User   @relation(fields: [userId], references: [id])
+
+  // curriculoId já contém o curso — não precisamos de cursoId aqui.
+  // Navegar via vinculo.curriculo.curso quando precisar do curso.
+  curriculumId String     @map("curriculum_id")
+  curriculum   Curriculum @relation(fields: [curriculumId], references: [id])
+
+  transcripts         Transcript[]
+  semesterEnrollments SemesterEnrollment[]
+  plannedSchedules    PlannedSchedule[]
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("enrollments")
+}
+
+// ============================================================
+// 2. CURSO / CURRÍCULO / MATRIZ
+// ============================================================
+
+model Department {
+  id      String @id @default(uuid())
+  acronym String @unique // ex: "INE"
+  name    String         // ex: "Departamento de Informática e Estatística"
+
+  courses  Course[]
+  subjects Subject[]
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("departments")
+}
+
+model Course {
+  id   String @id @default(uuid())
+  code String @unique // ex: "238"
+  name String         // ex: "Sistemas de Informação (noturno)"
+
+  departmentId String?     @map("department_id")
+  department   Department? @relation(fields: [departmentId], references: [id])
+
+  curriculums Curriculum[]
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("courses")
+}
+
+model Curriculum {
+  id   String  @id @default(uuid())
+  code String  // ex: "2011/1" — único por curso
+  name String? // nome descritivo opcional
+
+  courseId String @map("course_id")
+  course   Course @relation(fields: [courseId], references: [id])
+
+  totalHours   Int @map("total_hours") // ex: 3600
+  minSemesters Int @map("min_semesters")
+  maxSemesters Int @map("max_semesters")
+
+  // Carga mínima/máxima de h/a que o aluno pode se matricular por semestre
+  minWeeklyHours Int @map("min_weekly_hours")
+  maxWeeklyHours Int @map("max_weekly_hours")
+
+  enrollments             Enrollment[]
+  curriculumSubjects      CurriculumSubject[]
+  prerequisiteGroups      PrerequisiteGroup[]
+  equivalences            Equivalence[]
+  complementaryActivities ComplementaryActivity[]
+
+  @@unique([courseId, code])
+  @@map("curriculums")
+}
+
+// Tabela pivô: disciplina dentro de um currículo, com fase sugerida e tipo
+model CurriculumSubject {
+  id String @id @default(uuid())
+
+  curriculumId String     @map("curriculum_id")
+  curriculum   Curriculum @relation(fields: [curriculumId], references: [id])
+
+  subjectId String  @map("subject_id")
+  subject   Subject @relation(fields: [subjectId], references: [id])
+
+  term       Int         // semestre sugerido na grade (ex: 1, 2, 3...)
+  type       SubjectType @default(MANDATORY)
+  isElective Boolean     @default(false) // redundante com tipo, mas útil para filtros rápidos
+
+  @@unique([curriculumId, subjectId])
+  @@map("curriculum_subjects")
+}
+
+// ============================================================
+// 3. DISCIPLINAS
+// ============================================================
+
+model Subject {
+  id       String @id @default(uuid())
+  code     String @unique // ex: "INE5603"
+  name     String         // ex: "Introdução à Programação Orientada a Objetos"
+  workload Int    @map("workload") // em horas-aula totais
+
+  departmentId String     @map("department_id")
+  department   Department @relation(fields: [departmentId], references: [id])
+
+  curriculumSubjects  CurriculumSubject[]
+  sections            Section[]
+  transcripts         Transcript[]
+  semesterEnrollments SemesterEnrollment[]
+  scheduleItems       ScheduleItem[]
+  notices             Notice[]            @relation("NoticeSubject")
+
+  // Pré-requisitos: esta disciplina É o alvo (precisa de X para cursá-la)
+  prerequisiteGroups PrerequisiteGroup[] @relation("TargetSubject")
+
+  // Pré-requisitos: esta disciplina É exigida como requisito de outras
+  prerequisiteItems  PrerequisiteItem[]  @relation("RequirementSubject")
+
+  equivalencesAsOrigin Equivalence[] @relation("OriginSubject")
+  equivalencesAsTarget Equivalence[] @relation("TargetSubject")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("subjects")
+}
+
+// ============================================================
+// 4. PRÉ-REQUISITOS (com suporte a lógica AND/OR)
+// ============================================================
+//
+// Estrutura em dois níveis:
+//   GrupoPreRequisito  →  1 disciplina alvo tem N grupos
+//   ItemPreRequisito   →  1 grupo tem N disciplinas exigidas
+//
+// Exemplo: "INE5605 exige (INE5603) E (INE5601 OU INE5602)"
+//   → Grupo 1 (AND): item INE5603
+//   → Grupo 2 (OR):  item INE5601 + item INE5602
+//
+// Para verificar se o aluno pode cursar a disciplina alvo:
+//   todos os grupos AND devem ser satisfeitos,
+//   e dentro de cada grupo OR basta um item satisfeito.
+
+model PrerequisiteGroup {
+  id String @id @default(uuid())
+
+  curriculumId String     @map("curriculum_id")
+  curriculum   Curriculum @relation(fields: [curriculumId], references: [id])
+
+  // Disciplina que TEM este pré-requisito
+  targetSubjectId String  @map("target_subject_id")
+  targetSubject   Subject @relation("TargetSubject", fields: [targetSubjectId], references: [id])
+
+  type PrerequisiteGroupType // AND ou OR
+
+  items PrerequisiteItem[]
+
+  @@map("prerequisite_groups")
+}
+
+model PrerequisiteItem {
+  id String @id @default(uuid())
+
+  groupId String            @map("group_id")
+  group   PrerequisiteGroup @relation(fields: [groupId], references: [id])
+
+  // Disciplina que É exigida
+  requirementSubjectId String  @map("requirement_subject_id")
+  requirementSubject   Subject @relation("RequirementSubject", fields: [requirementSubjectId], references: [id])
+
+  @@map("prerequisite_items")
+}
+
+// ============================================================
+// 5. EQUIVALÊNCIAS
+// ============================================================
+// "A disciplina X do currículo novo equivale à disciplina Y do currículo antigo"
+// Útil para reaproveitamento quando o aluno muda de currículo.
+
+model Equivalence {
+  id String @id @default(uuid())
+
+  curriculumId String     @map("curriculum_id")
+  curriculum   Curriculum @relation(fields: [curriculumId], references: [id])
+
+  originSubjectId String  @map("origin_subject_id")
+  originSubject   Subject @relation("OriginSubject", fields: [originSubjectId], references: [id])
+
+  targetSubjectId String  @map("target_subject_id")
+  targetSubject   Subject @relation("TargetSubject", fields: [targetSubjectId], references: [id])
+
+  notes String?
+
+  @@map("equivalences")
+}
+
+// ============================================================
+// 6. ATIVIDADES COMPLEMENTARES
+// ============================================================
+
+model ComplementaryActivity {
+  id          String @id @default(uuid())
+  code        String @unique // ex: "INE5676"
+  description String         // ex: "Atividades Complementares: Vivência Profissional"
+
+  curriculumId String     @map("curriculum_id")
+  curriculum   Curriculum @relation(fields: [curriculumId], references: [id])
+
+  transcripts Transcript[]
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("complementary_activities")
+}
+
+// ============================================================
+// 7. TURMAS (dados vindos do CAGR via scraping)
+// ============================================================
+
+model Section {
+  id       String @id @default(uuid())
+  code     String // ex: "08102A"
+  semester String // ex: "2025/2"
+
+  subjectId String  @map("subject_id")
+  subject   Subject @relation(fields: [subjectId], references: [id])
+
+  // Vagas — atualizadas periodicamente via scraping
+  offeredSeats     Int     @default(0) @map("offered_seats")
+  occupiedSeats    Int     @default(0) @map("occupied_seats")
+  specialSeats     Int     @default(0) @map("special_seats")
+  waitlistRequests Int     @default(0) @map("waitlist_requests")
+  isCancelled      Boolean @default(false) @map("is_cancelled")
+
+  schedules           SectionSchedule[]
+  professors          SectionProfessor[]
+  scheduleItems       ScheduleItem[]
+  semesterEnrollments SemesterEnrollment[]
+
+  // Controle de quando o scraping atualizou esses dados
+  scrapedAt DateTime? @map("scraped_at")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@unique([subjectId, semester, code])
+  @@map("sections")
+}
+
+model Professor {
+  id   String @id @default(uuid())
+  name String @unique
+
+  sections SectionProfessor[]
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("professors")
+}
+
+model SectionProfessor {
+  id String @id @default(uuid())
+
+  sectionId String  @map("section_id")
+  section   Section @relation(fields: [sectionId], references: [id])
+
+  professorId String    @map("professor_id")
+  professor   Professor @relation(fields: [professorId], references: [id])
+
+  @@unique([sectionId, professorId])
+  @@map("section_professors")
+}
+
+// ============================================================
+// 8. HORÁRIOS
+// ============================================================
+//
+// Tabela de referência dos slots de aula da UFSC.
+// Cada slot tem um índice sequencial, horário de início e fim,
+// e um flag indicando se é intervalo (não é aula).
+//
+// Slots de aula (50min cada):
+//   1: 07:30–08:20   2: 08:20–09:10   3: 09:10–10:00
+//   4: 10:10–11:00   5: 11:00–11:50
+//   6: 13:30–14:20   7: 14:20–15:10   8: 15:10–16:00
+//   9: 16:20–17:10  10: 17:10–18:00
+//  11: 18:30–19:20  12: 19:20–20:10
+//  13: 20:20–21:10  14: 21:10–22:00
+//
+// Intervalos (para referência, não são slots de aula):
+//   10:00–10:10  intervalo manhã (10min)
+//   11:50–13:30  almoço (1h40)
+//   16:00–16:20  intervalo tarde (20min)
+//   18:00–18:30  janta (30min)
+//   20:10–20:20  intervalo noite (10min)
+
+model TimeSlot {
+  id          Int     @id // índice sequencial (1–14)
+  startTime   String  @map("start_time") // "07:30"
+  endTime     String  @map("end_time") // "08:20"
+  period      String  // "MANHA" | "TARDE" | "NOITE"
+  breakBefore String? @map("break_before") // ex: "10min" — intervalo ANTES deste slot, se houver
+
+  sectionSchedules SectionSchedule[]
+  availabilities   Availability[]
+
+  @@map("time_slots")
+}
+
+// Horário de uma turma: dia da semana + quais slots ocupa
+model SectionSchedule {
+  id String @id @default(uuid())
+
+  sectionId String  @map("section_id")
+  section   Section @relation(fields: [sectionId], references: [id])
+
+  dayOfWeek Int      @map("day_of_week") // 1=Segunda ... 6=Sábado
+  slotId    Int      @map("slot_id")
+  slot      TimeSlot @relation(fields: [slotId], references: [id])
+
+  location String? // sala/local, ex: "CCS-B104"
+
+  @@unique([sectionId, dayOfWeek, slotId])
+  @@map("section_schedules")
+}
+
+// ============================================================
+// 9. HISTÓRICO DO ALUNO
+// ============================================================
+//
+// Registra todas as disciplinas cursadas (ou aproveitadas/revalidadas)
+// pelo aluno. Populado via importação do PDF do histórico escolar.
+//
+// Uma entrada pode ser:
+//   - disciplinaId preenchido → disciplina regular
+//   - atividadeComplementarId preenchido → atividade complementar (INE5676, etc.)
+//   - ambos nulos → situação especial (ex: trancamento geral de semestre)
+
+model Transcript {
+  id String @id @default(uuid())
+
+  semester   String           // ex: "2025/1"
+  grade      Float?           // nulo para atividades complementares, estágios, etc.
+  attendance String?          // "FS" | "FI" | nulo
+  status     TranscriptStatus
+  workload   Int?             @map("workload") // pode diferir da disciplina (ex: aproveitamento parcial)
+
+  enrollmentId String     @map("enrollment_id")
+  enrollment   Enrollment @relation(fields: [enrollmentId], references: [id])
+
+  subjectId String?  @map("subject_id")
+  subject   Subject? @relation(fields: [subjectId], references: [id])
+
+  complementaryActivityId String?                @map("complementary_activity_id")
+  complementaryActivity   ComplementaryActivity? @relation(fields: [complementaryActivityId], references: [id])
+
+  // Para trancamentos ou situações sem disciplina específica
+  notes String?
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("transcripts")
+}
+
+// ============================================================
+// 10. MATRÍCULAS DO SEMESTRE ATUAL
+// ============================================================
+//
+// Renomeado de MatriculasAtuais → MatriculaSemestre.
+// Agora tem campo semestre, permitindo histórico de matrículas
+// e não apenas o semestre corrente.
+
+model SemesterEnrollment {
+  id String @id @default(uuid())
+
+  semester String // ex: "2025/2"
+
+  enrollmentId String     @map("enrollment_id")
+  enrollment   Enrollment @relation(fields: [enrollmentId], references: [id])
+
+  subjectId String  @map("subject_id")
+  subject   Subject @relation(fields: [subjectId], references: [id])
+
+  sectionId String?  @map("section_id")
+  section   Section? @relation(fields: [sectionId], references: [id])
+
+  // Notas parciais durante o semestre (para o cálculo do IAA previsto)
+  partialGrade Float? @map("partial_grade")
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@unique([enrollmentId, subjectId, semester])
+  @@map("semester_enrollments")
+}
+
+// ============================================================
+// 11. PLANEJAMENTO DE GRADE
+// ============================================================
+
+model PlannedSchedule {
+  id       String  @id @default(uuid())
+  name     String? // ex: "Plano A - foco em INE5617"
+  semester String  // ex: "2026/1"
+  isActive Boolean @default(false) @map("is_active") // apenas uma grade pode ser "ativa" por semestre
+
+  enrollmentId String     @map("enrollment_id")
+  enrollment   Enrollment @relation(fields: [enrollmentId], references: [id])
+
+  availabilities Availability[]
+  items          ScheduleItem[]
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("planned_schedules")
+}
+
+// Slots de disponibilidade do aluno para esta grade
+// Ex: "na segunda-feira, estou disponível no slot 11 (18:30–19:20)"
+model Availability {
+  id String @id @default(uuid())
+
+  plannedScheduleId String          @map("planned_schedule_id")
+  plannedSchedule   PlannedSchedule @relation(fields: [plannedScheduleId], references: [id])
+
+  dayOfWeek Int      @map("day_of_week") // 1=Segunda ... 6=Sábado
+  slotId    Int      @map("slot_id")
+  slot      TimeSlot @relation(fields: [slotId], references: [id])
+
+  @@unique([plannedScheduleId, dayOfWeek, slotId])
+  @@map("availabilities")
+}
+
+// Disciplina adicionada a uma grade planejada
+model ScheduleItem {
+  id String @id @default(uuid())
+
+  plannedScheduleId String          @map("planned_schedule_id")
+  plannedSchedule   PlannedSchedule @relation(fields: [plannedScheduleId], references: [id])
+
+  subjectId String  @map("subject_id")
+  subject   Subject @relation(fields: [subjectId], references: [id])
+
+  sectionId String?  @map("section_id")
+  section   Section? @relation(fields: [sectionId], references: [id])
+
+  // Conflitos detectados pelo sistema (ex: choque de horário, pré-req não cumprido)
+  conflicts String[] // lista de códigos de conflito, ex: ["CHOQUE_HORARIO", "PRE_REQ_PENDENTE"]
+
+  @@unique([plannedScheduleId, subjectId])
+  @@map("schedule_items")
+}
+
+// ============================================================
+// 12. SISTEMA
+// ============================================================
+
+model Notice {
+  id       String  @id @default(uuid())
+  title    String?
+  content  String
+  type     String  // ex: "ALERTA_GARGALO", "INFO", "AVISO_PREREQ"
+  priority Int     @default(0)
+
+  subjectId String?  @map("subject_id")
+  subject   Subject? @relation("NoticeSubject", fields: [subjectId], references: [id])
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("notices")
+}
+
+// Configurações gerais do sistema (chave-valor)
+model Setting {
+  id    String @id @default(uuid())
+  key   String @unique
+  value String
+
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime? @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
