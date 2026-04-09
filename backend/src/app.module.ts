@@ -13,9 +13,10 @@ import { UsersModule } from './modules/users/users.module';
 import { EnrollmentsController } from './modules/enrollments/enrollments.controller';
 import { EnrollmentsService } from './modules/enrollments/enrollments.service';
 import { EnrollmentsModule } from './modules/enrollments/enrollments.module';
+import { TranscriptsModule } from './modules/transcripts/transcripts.module';
 
 @Module({
-  imports: [PrismaModule, CoursesModule, CurriculumsModule, SubjectsModule, UsersModule, EnrollmentsModule],
+  imports: [PrismaModule, CoursesModule, CurriculumsModule, SubjectsModule, UsersModule, EnrollmentsModule, TranscriptsModule],
   controllers: [AppController, CoursesController, UsersController, EnrollmentsController],
   providers: [AppService, CoursesService, UsersService, EnrollmentsService],
 })
