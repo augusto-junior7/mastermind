@@ -68,6 +68,12 @@ enum PrerequisiteGroupType {
   OR
 }
 
+enum TranscriptAttendance {
+  FS
+  FI
+  V
+}
+
 // ============================================================
 // 1. USUÁRIO E VÍNCULO ACADÊMICO
 // ============================================================
@@ -445,7 +451,7 @@ model Transcript {
 
   semester   String           // ex: "2025/1"
   grade      Float?           // nulo para atividades complementares, estágios, etc.
-  attendance String?          // "FS" | "FI" | nulo
+  attendance TranscriptAttendance // "FS" | "FI" | nulo
   status     TranscriptStatus
   workload   Int?             @map("workload") // pode diferir da disciplina (ex: aproveitamento parcial)
 
