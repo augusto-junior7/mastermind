@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common'
 import { PrismaService } from 'src/prisma/prisma.service'
 import { CreateTranscriptDto } from './dto/create-transcript.dto'
 import { UpdateTranscriptDto } from './dto/update-transcript.dto'
-/*import { TranscriptStatus } from '@prisma/client'*/
+import {
+  CurriculumProgress,
+  SubjectSummary,
+} from './entities/transcript.entities'
 
 @Injectable()
 export class TranscriptsService {
@@ -29,12 +32,12 @@ export class TranscriptsService {
     })
   }
 
-  /*
   async getProgress(enrollmentId: string) {
-    let progress = {
+    const progress: CurriculumProgress = {
       approvedSubjects: [],
       failedSubjects: [],
       pendingSubjects: [],
+      iaa: 0,
       completedHours: 0,
       totalHours: 0,
       completionPercentage: 0,
@@ -47,41 +50,83 @@ export class TranscriptsService {
       },
     })
 
-    transcripts.forEach((transcript) => {
-      const { status, subject } = transcript
+    // Status que indicam disciplina cumprida para fins curriculares
+    const COMPLETED_STATUSES = new Set([
+      'APPROVED',
+      'REVALIDATED',
+      'EXEMPTED',
+      'ACCREDITED',
+    ])
 
-      switch (status) {
-        case TranscriptStatus.APPROVED:
-          progress.approvedSubjects.push(subject)
-          progress.completedHours += subject.workload
-          break
-        case TranscriptStatus.FAILED_GRADE:
-          progress.failedSubjects.push(subject)
-          break
-        case TranscriptStatus.FAILED_ATTENDANCE:
-          progress.failedSubjects.push(subject)
-          break
-        case TranscriptStatus.COMPLEMENTARY_ACTIVITY:
-          progress.completedHours += subject.workload
-          break
+    // Status que indicam reprovação
+    const FAILED_STATUSES = new Set(['FAILED_GRADE', 'FAILED_ATTENDANCE'])
+
+    // 3. Separa aprovados e reprovados a partir do histórico
+    for (const transcript of transcripts) {
+      if (!transcript.subject) continue
+      if (transcript.status === 'COMPLEMENTARY_ACTIVITY') continue
+      if (transcript.status === 'SUSPENDED') continue
+      if (transcript.status === 'INCOMPLETE') continue
+
+      const subjectSummary: SubjectSummary = {
+        id: transcript.subject.id,
+        code: transcript.subject.code,
+        name: transcript.subject.name,
+        workload: transcript.workload ?? transcript.subject.workload,
+        semester: transcript.semester,
+        grade: transcript.grade ?? undefined,
       }
-    })
+
+      if (COMPLETED_STATUSES.has(transcript.status)) {
+        progress.approvedSubjects.push(subjectSummary)
+        progress.completedHours += subjectSummary.workload
+      } else if (FAILED_STATUSES.has(transcript.status)) {
+        progress.failedSubjects.push(subjectSummary)
+      }
+    }
+
+    // 5. Calcula IAA — só APPROVED com nota entra na média
+    const approvedWithGrade = transcripts.filter(
+      (t) => t.status === 'APPROVED' && t.grade !== null && t.subject !== null,
+    )
+
+    if (approvedWithGrade.length > 0) {
+      const totalWeightedGrades = approvedWithGrade.reduce(
+        (acc, transcript) => {
+          const workload = transcript.workload ?? transcript.subject!.workload
+          return acc + transcript.grade! * workload
+        },
+        0,
+      )
+
+      const totalWorkload = approvedWithGrade.reduce((acc, transcript) => {
+        return acc + (transcript.workload ?? transcript.subject!.workload)
+      }, 0)
+
+      if (totalWorkload > 0) {
+        progress.iaa = Number((totalWeightedGrades / totalWorkload).toFixed(2))
+      }
+    }
 
     // Calculate total hours and completion percentage
-    progress.totalHours = await this.prisma.subject.sum({
-      where: { enrollmentId },
-      select: { workload: true },
+    const enrollment = await this.prisma.enrollment.findUnique({
+      where: { id: enrollmentId },
+      select: {
+        curriculum: {
+          select: { totalHours: true },
+        },
+      },
     })
+    progress.totalHours = enrollment?.curriculum.totalHours ?? 0
 
     if (progress.totalHours > 0) {
       progress.completionPercentage = Math.round(
-        (progress.completedHours / progress.totalHours) * 100
+        (progress.completedHours / progress.totalHours) * 100,
       )
     }
 
     return progress
   }
-  */
 
   async create(createTranscriptDto: CreateTranscriptDto) {
     const {
